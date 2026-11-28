@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Oelo pattern card regression tests</title>
+</head>
+<body>
+  <h1>Oelo pattern card regression tests</h1>
+  <p>This page tests the shipped card with a simulated Home Assistant connection. It does not contact a controller.</p>
+  <pre id="results">Running...</pre>
+  <div id="cards"></div>
+  <script src="../custom_components/oelo_lights/www/oelo-patterns-card-simple.js"></script>
+  <script>
+    const results = [];
+    const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+    const assert = (condition, message) => { if (!condition) throw new Error(message); };
+
+    async function makeCard(zone, initialPatterns = []) {
+      const state = { calls: [], patterns: initialPatterns, notifications: [], captureError: null, subscriptions: 0, unsubscriptions: 0 };
+      const card = document.createElement('oelo-patterns-card');
+      card.setConfig({ entity: `light.oelo_lights_ha_zone_${zone}`, title: `Zone ${zone} patterns` });
+      card.addEventListener('hass-notification', event => state.notifications.push(event));
+      card.hass = {
+        connection: {
+          async subscribeEvents(handler, eventType) {
+            assert(eventType === 'oelo_lights_pattern_updated', 'The card subscribed to unrelated state events');
+            state.onPatternUpdate = handler;
+            state.subscriptions++;
+            return () => { state.unsubscriptions++; };
+          }
+        },
+        states: { [card.entityId]: { state: 'on', attributes: { effect_list: initialPatterns.map(pattern => pattern.name) } } },
+        async callService(domain, service, data, target, notifyOnError, returnResponse) {
+          state.calls.push({ domain, service, data, returnResponse });
+          assert(domain === 'oelo_lights', 'Wrong action domain');
+          if (service === 'list_effects' || service === 'list_patterns') {
+            return { context: {}, ...(returnResponse ? { response: { patterns: structuredClone(state.patterns) } } : {}) };
+          }
+          assert(['capture_effect', 'apply_effect', 'rename_effect', 'delete_effect'].includes(service), `Unregistered action: ${service}`);
+          if (service === 'capture_effect') {
+            if (state.captureError) throw new Error(state.captureError);
+            state.patterns.push({ id: `pattern-${zone}`, name: data.effect_name });
+          } else if (service === 'rename_effect') {
+            state.patterns.find(pattern => pattern.id === data.effect_id).name = data.new_name;
+          } else if (service === 'delete_effect') {
+            state.patterns = state.patterns.filter(pattern => pattern.id !== data.effect_id);
+          }
+          return { context: {} };
+        }
+      };
+      document.getElementById('cards').appendChild(card);
+      await settle();
+      return { card, state };
+    }
+
+    async function test(name, run) {
+      try {
+        await run();
+        results.push({ name, passed: true });
+      } catch (error) {
+        results.push({ name, passed: false, error: error.message });
+      } finally {
+        document.getElementById('cards').replaceChildren();
+      }
+    }
+
+    async function run() {
+      await test('Loads existing patterns through a response-bearing action', async () => {
+        const { card, state } = await makeCard(1, [{ id: 'saved', name: 'Saved holiday' }]);
+        assert(state.calls[0].returnResponse === true, 'The card did not request action response data');
+        assert(card.querySelector('.pattern-name')?.textContent === 'Saved holiday', 'Saved patterns did not render');
+      });
+
+      await test('Unrelated Home Assistant updates do not reload or replace the card contents', async () => {
+        const { card, state } = await makeCard(1, [{ id: 'saved', name: 'Holiday' }]);
+        const contents = [...card.querySelector('.patterns-list').childNodes];
+        const callCount = state.calls.length;
+        for (let update = 0; update < 3; update++) {
+          card.hass = { ...card.hass, states: { ...card.hass.states, 'sensor.unrelated': { state: String(update) } } };
+          assert(contents[0] === card.querySelector('.patterns-list').firstChild, 'The card replaced its contents during a routine state update');
+          await settle();
+        }
+        assert(state.calls.length === callCount, 'Unrelated sensor changes reloaded the pattern list');
+      });
+
+      await test('A zone refresh with unchanged patterns preserves the rendered elements', async () => {
+        const { card } = await makeCard(1, [{ id: 'saved', name: 'Holiday' }]);
+        const content = card.querySelector('.patterns-list').firstChild;
+        const zone = card.hass.states[card.entityId];
+        card.hass = { ...card.hass, states: { ...card.hass.states, [card.entityId]: { ...zone, state: 'off' } } };
+        assert(content === card.querySelector('.patterns-list').firstChild, 'The zone refresh replaced the list with a loading placeholder');
+        await settle();
+        assert(content === card.querySelector('.patterns-list').firstChild, 'Unchanged patterns rebuilt the list');
+      });
+
+      await test('A relevant zone update still refreshes changed patterns', async () => {
+        const { card, state } = await makeCard(1, [{ id: 'saved', name: 'Holiday' }]);
+        state.patterns = [{ id: 'saved', name: 'Updated holiday' }];
+        const zone = card.hass.states[card.entityId];
+        card.hass = { ...card.hass, states: { ...card.hass.states, [card.entityId]: {
+          ...zone, attributes: { effect_list: ['Updated holiday'] }
+        } } };
+        await settle();
+        assert(card.querySelector('.pattern-name')?.textContent === 'Updated holiday', 'Relevant pattern changes stopped refreshing');
+      });
+
+      await test('Patterns saved from another card refresh through the integration event', async () => {
+        const { card, state } = await makeCard(2, [{ id: 'saved', name: 'Holiday' }]);
+        state.patterns.push({ id: 'other-zone', name: 'Zone 1 evening' });
+        assert(state.onPatternUpdate, 'The card is not listening for saved-pattern changes');
+        state.onPatternUpdate({ data: { entry_id: 'controller' } });
+        await settle();
+        assert(card.querySelectorAll('.pattern-name').length === 2, 'A pattern captured in another card did not appear');
+      });
+
+      await test('Pattern update subscriptions stop on removal and resume on reconnect', async () => {
+        const { card, state } = await makeCard(1);
+        assert(state.subscriptions === 1, 'The card did not subscribe exactly once');
+        card.remove();
+        await settle();
+        assert(state.unsubscriptions === 1, 'Removing a card left its event subscription active');
+        document.getElementById('cards').appendChild(card);
+        await settle();
+        assert(state.subscriptions === 2, 'Reconnecting a card did not restore its event subscription');
+      });
+
+      for (const zone of [1, 2]) {
+        await test(`Capture button saves and displays a pattern for zone ${zone}`, async () => {
+          window.confirm = () => true;
+          window.prompt = () => `Zone ${zone} evening`;
+          const { card, state } = await makeCard(zone);
+          card.querySelector('.capture-btn').click();
+          await settle();
+          const captures = state.calls.filter(call => call.service === 'capture_effect');
+          assert(captures.length === 1, 'Clicking Capture Pattern did not send one capture action');
+          assert(captures[0].data.entity_id === `light.oelo_lights_ha_zone_${zone}`, 'Capture targeted the wrong zone');
+          assert(captures[0].data.effect_name === `Zone ${zone} evening`, 'The pattern name was lost');
+          assert(card.querySelector('.pattern-name')?.textContent === `Zone ${zone} evening`, 'The captured pattern did not appear');
+          assert(state.notifications.every(event => event.composed), 'Notifications cannot cross Home Assistant shadow roots');
+        });
+      }
+
+      await test('Canceling either capture dialog sends no capture action', async () => {
+        const { card, state } = await makeCard(1);
+        window.confirm = () => false;
+        window.prompt = () => { throw new Error('Name prompt opened after canceling confirmation'); };
+        card.querySelector('.capture-btn').click();
+        await settle();
+        window.confirm = () => true;
+        window.prompt = () => null;
+        card.querySelector('.capture-btn').click();
+        await settle();
+        assert(state.calls.every(call => !call.service.startsWith('capture_')), 'Canceling still sent a capture action');
+      });
+
+      await test('Capture errors remain visible in the card', async () => {
+        window.confirm = () => true;
+        window.prompt = () => 'Evening';
+        const { card, state } = await makeCard(1);
+        state.captureError = 'Controller unavailable';
+        card.querySelector('.capture-btn').click();
+        await settle();
+        assert(card.querySelector('.patterns-list').textContent.includes('Controller unavailable'), 'The capture failure was hidden');
+      });
+
+      await test('Apply, rename, and delete use the registered effect actions', async () => {
+        window.confirm = () => true;
+        window.prompt = () => 'Renamed holiday';
+        const { card, state } = await makeCard(2, [{ id: 'saved', name: 'Holiday' }]);
+        assert(card.querySelector('.apply-btn'), 'Existing pattern did not render');
+        card.querySelector('.apply-btn').click();
+        await settle();
+        card.querySelector('.rename-btn').click();
+        await settle();
+        assert(card.querySelector('.pattern-name')?.textContent === 'Renamed holiday', 'Rename did not refresh the card');
+        card.querySelector('.delete-btn').click();
+        await settle();
+        for (const service of ['apply_effect', 'rename_effect', 'delete_effect']) {
+          const call = state.calls.find(call => call.service === service);
+          assert(call?.data.effect_id === 'saved', `${service} did not receive the effect ID`);
+          assert(call.data.entity_id === 'light.oelo_lights_ha_zone_2', `${service} targeted the wrong zone`);
+        }
+        assert(state.patterns.length === 0, 'Delete did not remove the saved pattern');
+      });
+
+      window.testResults = results;
+      const failures = results.filter(result => !result.passed);
+      document.getElementById('results').textContent = results.map(result => `${result.passed ? 'PASS' : 'FAIL'} ${result.name}${result.error ? ': ' + result.error : ''}`).join('\n');
+      document.title = `${failures.length ? 'FAIL' : 'PASS'}: Oelo pattern card tests`;
+    }
+    run();
+  </script>
+</body>
+</html>
