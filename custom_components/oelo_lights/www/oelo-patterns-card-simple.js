@@ -14,11 +14,15 @@ class OeloPatternsCard extends HTMLElement {
     this._patterns = [];
     this._loading = false;
     this._error = null;
+    this._hasLoaded = false;
   }
 
   set hass(hass) {
+    const previousHass = this._hass;
     this._hass = hass;
-    if (hass && this.entityId) {
+    if (this.content) this._subscribePatternUpdates();
+    if (hass && this.entityId && this.content &&
+        (!previousHass || previousHass.states?.[this.entityId] !== hass.states?.[this.entityId])) {
       this._loadPatterns();
     }
   }
@@ -37,7 +41,6 @@ class OeloPatternsCard extends HTMLElement {
               <mwc-button 
                 outlined 
                 class="capture-btn" 
-                @click="${() => this._capturePattern()}"
                 title="Capture current pattern from controller (set pattern in Oelo app first)"
               >
                 <ha-icon icon="mdi:content-save"></ha-icon>
@@ -52,9 +55,30 @@ class OeloPatternsCard extends HTMLElement {
       `;
       this.content = this.querySelector('.card-content');
       this.patternsList = this.querySelector('#patterns-list');
+      this.querySelector('.capture-btn').addEventListener('click', () => this._capturePattern());
       this._attachStyles();
     }
+    this._subscribePatternUpdates();
     this._loadPatterns();
+  }
+
+  _subscribePatternUpdates() {
+    if (this._patternUpdateSubscription || !this.isConnected || !this._hass?.connection?.subscribeEvents) return;
+
+    const subscription = this._hass.connection.subscribeEvents(() => {
+      if (this.isConnected) this._loadPatterns();
+    }, 'oelo_lights_pattern_updated');
+    this._patternUpdateSubscription = subscription;
+    subscription.catch(error => {
+      if (this._patternUpdateSubscription === subscription) this._patternUpdateSubscription = null;
+      console.warn('Could not subscribe to Oelo pattern updates:', error);
+    });
+  }
+
+  disconnectedCallback() {
+    const subscription = this._patternUpdateSubscription;
+    this._patternUpdateSubscription = null;
+    subscription?.then(unsubscribe => unsubscribe(), () => {});
   }
 
   _attachStyles() {
@@ -196,28 +220,33 @@ class OeloPatternsCard extends HTMLElement {
   async _loadPatterns() {
     if (!this._hass || !this.entityId) return;
 
+    let shouldRender = !this._hasLoaded || this._error !== null;
     this._loading = true;
     this._error = null;
-    this._updateDisplay();
+    if (!this._hasLoaded) this._updateDisplay();
 
     try {
-      const response = await this._hass.callService('oelo_lights', 'list_patterns', {
+      const response = await this._hass.callService('oelo_lights', 'list_effects', {
         entity_id: this.entityId,
-      });
-      this._patterns = response.patterns || [];
+      }, {}, true, true);
+      const patterns = response.response?.patterns || [];
+      shouldRender = shouldRender || JSON.stringify(patterns) !== JSON.stringify(this._patterns);
+      this._patterns = patterns;
+      this._hasLoaded = true;
     } catch (error) {
+      shouldRender = true;
       this._error = error.message || 'Failed to load patterns';
       console.error('Error loading patterns:', error);
     } finally {
       this._loading = false;
-      this._updateDisplay();
+      if (shouldRender) this._updateDisplay();
     }
   }
 
   _updateDisplay() {
     if (!this.patternsList) return;
 
-    if (this._loading) {
+    if (this._loading && !this._hasLoaded) {
       this.patternsList.innerHTML = '<div class="loading">Loading patterns...</div>';
       return;
     }
@@ -307,25 +336,28 @@ class OeloPatternsCard extends HTMLElement {
     if (!confirmed) return;
     
     const patternName = prompt('Enter a name for this pattern (optional):');
+    if (patternName === null) return;
     
     try {
-      await this._hass.callService('oelo_lights', 'capture_pattern', {
+      await this._hass.callService('oelo_lights', 'capture_effect', {
         entity_id: this.entityId,
-        pattern_name: patternName || undefined,
+        effect_name: patternName.trim() || undefined,
       });
       
       this._showNotification('Pattern captured successfully!', 'success');
-      this._loadPatterns();
+      await this._loadPatterns();
     } catch (error) {
-      this._showNotification(`Error capturing pattern: ${error.message}`, 'error');
+      this._error = `Error capturing pattern: ${error.message}`;
+      this._updateDisplay();
+      this._showNotification(this._error, 'error');
     }
   }
 
   async _applyPattern(patternId) {
     try {
-      await this._hass.callService('oelo_lights', 'apply_pattern', {
+      await this._hass.callService('oelo_lights', 'apply_effect', {
         entity_id: this.entityId,
-        pattern_id: patternId,
+        effect_id: patternId,
       });
       
       this._showNotification('Pattern applied!', 'success');
@@ -342,14 +374,14 @@ class OeloPatternsCard extends HTMLElement {
     }
 
     try {
-      await this._hass.callService('oelo_lights', 'rename_pattern', {
+      await this._hass.callService('oelo_lights', 'rename_effect', {
         entity_id: this.entityId,
-        pattern_id: pattern.id,
+        effect_id: pattern.id,
         new_name: newName.trim(),
       });
       
       this._showNotification('Pattern renamed!', 'success');
-      this._loadPatterns();
+      await this._loadPatterns();
     } catch (error) {
       this._showNotification(`Error renaming pattern: ${error.message}`, 'error');
     }
@@ -361,13 +393,13 @@ class OeloPatternsCard extends HTMLElement {
     }
 
     try {
-      await this._hass.callService('oelo_lights', 'delete_pattern', {
+      await this._hass.callService('oelo_lights', 'delete_effect', {
         entity_id: this.entityId,
-        pattern_id: patternId,
+        effect_id: patternId,
       });
       
       this._showNotification('Pattern deleted!', 'success');
-      this._loadPatterns();
+      await this._loadPatterns();
     } catch (error) {
       this._showNotification(`Error deleting pattern: ${error.message}`, 'error');
     }
@@ -377,6 +409,7 @@ class OeloPatternsCard extends HTMLElement {
     const event = new CustomEvent('hass-notification', {
       bubbles: true,
       cancelable: false,
+      composed: true,
       detail: {
         message,
         notification_id: `oelo-patterns-${Date.now()}`,

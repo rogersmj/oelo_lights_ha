@@ -1,5 +1,25 @@
 # Testing Guide for Oelo Lights Home Assistant Integration
 
+## Pattern capture regression checks
+
+These checks do not need a running Home Assistant instance or an Oelo controller.
+
+Run the focused service tests with the existing `aiohttp` and `voluptuous` dependencies:
+
+```bash
+python -m unittest discover -s test -p test_pattern_services.py
+```
+
+Or use a temporary environment with uv:
+
+```bash
+uv run --with aiohttp --with voluptuous python -m unittest discover -s test -p test_pattern_services.py
+```
+
+The service tests invoke the real handlers, pattern extraction, and storage code with Home Assistant and HTTP boundary doubles. They check action dispatch, response support, both zones, request timeouts, and capture failures without sending controller commands.
+
+Open `test/test_pattern_card.html` in a browser to run the shipped JavaScript card against a simulated Home Assistant connection. The page reports pass/fail results for capture, cancellation, error messages, saved-pattern listing, apply/rename/delete, refresh flicker, updates shared between cards, and event subscription cleanup.
+
 ## Testing Methodology
 
 This integration uses a **two-tier testing approach**:

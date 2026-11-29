@@ -12,10 +12,11 @@ Patterns shared across all zones.
 
 from __future__ import annotations
 import logging
+from functools import partial
 from typing import Any
 import aiohttp
 import voluptuous as vol
-from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import aiohttp_client
 from homeassistant.exceptions import HomeAssistantError
@@ -93,52 +94,51 @@ async def async_capture_pattern(hass: HomeAssistant, call: ServiceCall) -> None:
     url = f"http://{ip_address}/getController"
     
     try:
-        async with aiohttp.ClientTimeout(total=10):
-            async with session.get(url) as response:
-                response.raise_for_status()
-                data = await response.json(content_type=None)
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as response:
+            response.raise_for_status()
+            data = await response.json(content_type=None)
+
+            if not isinstance(data, list):
+                raise HomeAssistantError("Controller did not return valid zone data")
+
+            # Find zone data
+            zone_data = None
+            for item in data:
+                if isinstance(item, dict) and item.get("num") == zone:
+                    zone_data = item
+                    break
+
+            if not zone_data:
+                raise HomeAssistantError(f"Zone {zone} data not found in controller response")
+
+            # Extract pattern
+            pattern = extract_pattern_from_zone_data(zone_data, zone)
+            if not pattern:
+                raise HomeAssistantError(f"Zone {zone} is off or has no pattern to capture")
+
+            # For spotlight plans, normalize LED indices before storing
+            if pattern.get("plan_type") == "spotlight":
+                max_leds = config_entry.options.get("max_leds", DEFAULT_MAX_LEDS)
+                spotlight_plan_lights_raw = config_entry.options.get("spotlight_plan_lights", DEFAULT_SPOTLIGHT_PLAN_LIGHTS)
+                spotlight_plan_lights = normalize_led_indices(spotlight_plan_lights_raw, max_leds)
+                # Store normalized value (will be used when applying)
+                # Original colors are already stored separately
+
+            # Set custom name if provided
+            if pattern_name:
+                pattern["name"] = pattern_name.strip()
+
+            # Store pattern
+            storage = PatternStorage(hass, entry_id)
+            success = await storage.async_add_pattern(pattern)
+
+            if success:
+                _LOGGER.info("Captured pattern '%s' (ID: %s) from zone %d", pattern["name"], pattern["id"], zone)
+                # Trigger entity update to refresh effect list
+                hass.bus.async_fire(f"{DOMAIN}_pattern_updated", {"entry_id": entry_id})
+            else:
+                raise HomeAssistantError(f"Failed to save pattern (may already exist or limit reached)")
                 
-                if not isinstance(data, list):
-                    raise HomeAssistantError("Controller did not return valid zone data")
-                
-                # Find zone data
-                zone_data = None
-                for item in data:
-                    if isinstance(item, dict) and item.get("num") == zone:
-                        zone_data = item
-                        break
-                
-                if not zone_data:
-                    raise HomeAssistantError(f"Zone {zone} data not found in controller response")
-                
-                # Extract pattern
-                pattern = extract_pattern_from_zone_data(zone_data, zone)
-                if not pattern:
-                    raise HomeAssistantError(f"Zone {zone} is off or has no pattern to capture")
-                
-                # For spotlight plans, normalize LED indices before storing
-                if pattern.get("plan_type") == "spotlight":
-                    max_leds = config_entry.options.get("max_leds", DEFAULT_MAX_LEDS)
-                    spotlight_plan_lights_raw = config_entry.options.get("spotlight_plan_lights", DEFAULT_SPOTLIGHT_PLAN_LIGHTS)
-                    spotlight_plan_lights = normalize_led_indices(spotlight_plan_lights_raw, max_leds)
-                    # Store normalized value (will be used when applying)
-                    # Original colors are already stored separately
-                
-                # Set custom name if provided
-                if pattern_name:
-                    pattern["name"] = pattern_name.strip()
-                
-                # Store pattern
-                storage = PatternStorage(hass, entry_id)
-                success = await storage.async_add_pattern(pattern)
-                
-                if success:
-                    _LOGGER.info("Captured pattern '%s' (ID: %s) from zone %d", pattern["name"], pattern["id"], zone)
-                    # Trigger entity update to refresh effect list
-                    hass.bus.async_fire(f"{DOMAIN}_pattern_updated", {"entry_id": entry_id})
-                else:
-                    raise HomeAssistantError(f"Failed to save pattern (may already exist or limit reached)")
-                    
     except aiohttp.ClientError as err:
         raise HomeAssistantError(f"Failed to connect to controller: {err}") from err
     except Exception as err:
@@ -199,15 +199,14 @@ async def async_apply_pattern(hass: HomeAssistant, call: ServiceCall) -> None:
     timeout = config_entry.options.get("command_timeout", 10)
     
     try:
-        async with aiohttp.ClientTimeout(total=timeout):
-            async with session.get(url) as response:
-                response.raise_for_status()
-                text = await response.text()
-                if "Command Received" not in text:
-                    _LOGGER.warning("Unexpected response from controller: %s", text[:100])
-                
-                _LOGGER.info("Applied pattern '%s' to zone %d", pattern.get("name", "Unknown"), zone)
-                
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=timeout)) as response:
+            response.raise_for_status()
+            text = await response.text()
+            if "Command Received" not in text:
+                _LOGGER.warning("Unexpected response from controller: %s", text[:100])
+
+            _LOGGER.info("Applied pattern '%s' to zone %d", pattern.get("name", "Unknown"), zone)
+
     except aiohttp.ClientError as err:
         raise HomeAssistantError(f"Failed to apply pattern: {err}") from err
 
@@ -307,7 +306,7 @@ def async_register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN,
         SERVICE_CAPTURE_EFFECT,
-        async_capture_pattern,
+        partial(async_capture_pattern, hass),
         schema=vol.Schema({
             vol.Required("entity_id"): str,
             vol.Optional("effect_name"): str,
@@ -318,7 +317,7 @@ def async_register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN,
         SERVICE_APPLY_EFFECT,
-        async_apply_pattern,
+        partial(async_apply_pattern, hass),
         schema=vol.Schema({
             vol.Required("entity_id"): str,
             vol.Exclusive("effect_id", "effect_identifier"): vol.Any(str, None),
@@ -331,7 +330,7 @@ def async_register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN,
         SERVICE_ON_AND_APPLY_EFFECT,
-        async_on_and_apply_pattern,
+        partial(async_on_and_apply_pattern, hass),
         schema=vol.Schema({
             vol.Required("entity_id"): str,
             vol.Exclusive("effect_id", "effect_identifier"): vol.Any(str, None),
@@ -344,7 +343,7 @@ def async_register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN,
         SERVICE_RENAME_EFFECT,
-        async_rename_pattern,
+        partial(async_rename_pattern, hass),
         schema=vol.Schema({
             vol.Required("entity_id"): str,
             vol.Required("new_name"): str,
@@ -358,7 +357,7 @@ def async_register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN,
         SERVICE_DELETE_EFFECT,
-        async_delete_pattern,
+        partial(async_delete_pattern, hass),
         schema=vol.Schema({
             vol.Required("entity_id"): str,
             vol.Exclusive("effect_id", "effect_identifier"): vol.Any(str, None),
@@ -376,6 +375,7 @@ def async_register_services(hass: HomeAssistant) -> None:
         DOMAIN,
         SERVICE_LIST_EFFECTS,
         _list_patterns_wrapper,
+        supports_response=SupportsResponse.ONLY,
         schema=vol.Schema({
             vol.Required("entity_id"): str,
         }),
@@ -386,6 +386,7 @@ def async_register_services(hass: HomeAssistant) -> None:
         DOMAIN,
         "list_patterns",
         _list_patterns_wrapper,
+        supports_response=SupportsResponse.ONLY,
         schema=vol.Schema({
             vol.Required("entity_id"): str,
         }),

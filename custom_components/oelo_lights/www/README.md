@@ -37,6 +37,8 @@ A custom Lovelace card for managing Oelo light patterns in Home Assistant.
    title: My Oelo Patterns
    ```
 
+After updating the integration, restart Home Assistant so it copies the updated card to `www`, then hard-refresh the browser. A cached card can continue to run the previous JavaScript after the Python integration updates.
+
 ### Method 2: TypeScript Version (For Development)
 
 If you want to modify the card or build from source:
@@ -111,13 +113,13 @@ title: Christmas Patterns
 - Oelo Lights integration installed and configured
 - At least one Oelo light entity created
 - **Pattern Creation**: Patterns must be created/set in the Oelo app first
-- **Pattern Capture**: Patterns must be captured using the card or `oelo_lights.capture_pattern` service before they appear in the list
+- **Pattern Capture**: Patterns must be captured using the card or `oelo_lights.capture_effect` action before they appear in the list
 
 ## Troubleshooting
 
 ### Card shows "No patterns captured yet"
 
-- Make sure you've captured at least one pattern using the `oelo_lights.capture_pattern` service
+- Make sure you've captured at least one pattern using the `oelo_lights.capture_effect` action
 - Verify the entity ID is correct
 - Check that the Oelo Lights integration is working properly
 
