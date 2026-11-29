@@ -1,0 +1,3 @@
+# Exercise the same Core version as the reported setup and dashboard failures.
+homeassistant==2026.11.3
+voluptuous==0.16.0

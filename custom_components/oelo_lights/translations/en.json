@@ -14,13 +14,40 @@
         "data": {
           "ip_address": "IP Address"
         }
+      },
+      "zones": {
+        "title": "Choose zones",
+        "description": "Select the zones to enable. Home Assistant will create entities after you finish setup.",
+        "data": {
+          "zones": "Zones",
+          "poll_interval": "Poll Interval (seconds)",
+          "auto_poll": "Enable Auto Polling"
+        },
+        "data_description": {
+          "zones": "Select which zones to control (1-6).",
+          "poll_interval": "How often to poll controller status (10-3600 seconds).",
+          "auto_poll": "Automatically poll controller status."
+        }
+      },
+      "spotlight": {
+        "title": "Spotlight Plan Settings",
+        "description": "These settings apply to the built-in spotlight effect. You can capture and use Oelo app patterns without changing them.\n\nCurrent LED indices: {current_lights}",
+        "data": {
+          "max_leds": "Maximum LEDs per Zone",
+          "spotlight_plan_lights": "Spotlight Plan Lights"
+        },
+        "data_description": {
+          "max_leds": "Maximum number of LEDs in each zone (1-500).",
+          "spotlight_plan_lights": "Comma-delimited list of LED indices to turn on for spotlight plans (e.g., '1,2,3,4')."
+        }
       }
     },
     "error": {
       "cannot_connect": "Failed to connect to the controller at the specified IP address. Please check the IP and ensure the device is online and responding.",
       "invalid_ip": "The provided IP address format is invalid.",
       "reconfigure_failed_duplicate_ip": "This IP address ({ip_address}) is already configured for another oelo_lights_ha controller.",
-      "unknown": "An unexpected error occurred. Please check the logs."
+      "unknown": "An unexpected error occurred. Please check the logs.",
+      "no_zones": "Select at least one zone."
     },
     "abort": {
       "already_configured": "This oelo_lights_ha controller (based on IP address) is already configured.",
@@ -83,6 +110,9 @@
           "debug_logging": "Enable detailed logging for troubleshooting."
         }
       }
+    },
+    "error": {
+      "no_zones": "Select at least one zone."
     }
   }
 }

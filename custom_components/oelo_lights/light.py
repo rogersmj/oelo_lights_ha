@@ -209,7 +209,7 @@ class OeloLight(LightEntity, RestoreEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        self.coordinator.async_add_listener(self._handle_coordinator_update)
+        self.async_on_remove(self.coordinator.async_add_listener(self._handle_coordinator_update))
         
         # Load patterns
         await self._load_patterns()
@@ -225,7 +225,7 @@ class OeloLight(LightEntity, RestoreEntity):
                     self.async_write_ha_state()
                 self.hass.async_create_task(_reload_and_update())
         
-        self.hass.bus.async_listen(f"{DOMAIN}_pattern_updated", _handle_pattern_update)
+        self.async_on_remove(self.hass.bus.async_listen(f"{DOMAIN}_pattern_updated", _handle_pattern_update))
         
         last_state = await self.async_get_last_state()
         log_prefix = self.entity_id or self._attr_name

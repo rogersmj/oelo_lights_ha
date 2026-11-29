@@ -4,26 +4,48 @@
  */
 
 class OeloPatternsCard extends HTMLElement {
-  setConfig(config) {
-    if (!config.entity) {
-      throw new Error('Entity is required');
-    }
-    this.config = config;
-    this.entityId = config.entity;
+  constructor() {
+    super();
     this._hass = null;
     this._patterns = [];
     this._loading = false;
     this._error = null;
     this._hasLoaded = false;
+    this._loadToken = 0;
+    this._reloadPending = false;
+  }
+
+  setConfig(config) {
+    if (!config.entity) throw new Error('Choose an Oelo light entity in the card editor');
+    const entityChanged = this.entityId !== config.entity;
+    this.config = { ...config };
+    this.entityId = config.entity;
+    if (entityChanged) {
+      this._loadToken++;
+      this._patterns = [];
+      this._hasLoaded = false;
+      this._loading = false;
+      this._error = null;
+      this._reloadPending = false;
+    }
+    if (this.content) {
+      this.querySelector('h2').textContent = this.config.title || 'Oelo Patterns';
+      if (entityChanged) this._loadPatterns();
+    }
   }
 
   set hass(hass) {
     const previousHass = this._hass;
     this._hass = hass;
-    if (this.content) this._subscribePatternUpdates();
-    if (hass && this.entityId && this.content &&
-        (!previousHass || previousHass.states?.[this.entityId] !== hass.states?.[this.entityId])) {
-      this._loadPatterns();
+    if (this.content && this.isConnected) {
+      this._subscribePatternUpdates();
+      const previous = previousHass?.states?.[this.entityId];
+      const current = hass?.states?.[this.entityId];
+      const effectsChanged = JSON.stringify(previous?.attributes?.effect_list) !==
+        JSON.stringify(current?.attributes?.effect_list);
+      if (!previousHass || (!previous && current) || (!this._error && effectsChanged)) {
+        this._loadPatterns();
+      }
     }
   }
 
@@ -37,7 +59,7 @@ class OeloPatternsCard extends HTMLElement {
         <ha-card>
           <div class="card-content">
             <div class="header">
-              <h2>${this.config.title || 'Oelo Patterns'}</h2>
+              <h2></h2>
               <mwc-button 
                 outlined 
                 class="capture-btn" 
@@ -54,6 +76,7 @@ class OeloPatternsCard extends HTMLElement {
         </ha-card>
       `;
       this.content = this.querySelector('.card-content');
+      this.querySelector('h2').textContent = this.config.title || 'Oelo Patterns';
       this.patternsList = this.querySelector('#patterns-list');
       this.querySelector('.capture-btn').addEventListener('click', () => this._capturePattern());
       this._attachStyles();
@@ -76,6 +99,9 @@ class OeloPatternsCard extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._loadToken++;
+    this._loading = false;
+    this._reloadPending = false;
     const subscription = this._patternUpdateSubscription;
     this._patternUpdateSubscription = null;
     subscription?.then(unsubscribe => unsubscribe(), () => {});
@@ -218,28 +244,48 @@ class OeloPatternsCard extends HTMLElement {
   }
 
   async _loadPatterns() {
-    if (!this._hass || !this.entityId) return;
+    if (!this._hass || !this.entityId || !this.isConnected) return;
+    if (this._loading) {
+      this._reloadPending = true;
+      return;
+    }
+    if (!this._hass.states?.[this.entityId]) {
+      this._error = `Entity ${this.entityId} was not found. Choose the correct zone in the card editor.`;
+      this._updateDisplay();
+      return;
+    }
 
+    const token = ++this._loadToken;
     let shouldRender = !this._hasLoaded || this._error !== null;
     this._loading = true;
     this._error = null;
     if (!this._hasLoaded) this._updateDisplay();
 
     try {
-      const response = await this._hass.callService('oelo_lights', 'list_effects', {
-        entity_id: this.entityId,
-      }, {}, true, true);
+      const response = await this._hass.callWS({
+        type: 'call_service',
+        domain: 'oelo_lights',
+        service: 'list_effects',
+        service_data: { entity_id: this.entityId },
+        return_response: true,
+      });
+      if (token !== this._loadToken) return;
       const patterns = response.response?.patterns || [];
       shouldRender = shouldRender || JSON.stringify(patterns) !== JSON.stringify(this._patterns);
       this._patterns = patterns;
       this._hasLoaded = true;
     } catch (error) {
+      if (token !== this._loadToken) return;
       shouldRender = true;
       this._error = error.message || 'Failed to load patterns';
-      console.error('Error loading patterns:', error);
     } finally {
-      this._loading = false;
-      if (shouldRender) this._updateDisplay();
+      if (token === this._loadToken) {
+        this._loading = false;
+        if (shouldRender) this._updateDisplay();
+        const reload = this._reloadPending;
+        this._reloadPending = false;
+        if (reload && !this._error) this._loadPatterns();
+      }
     }
   }
 
@@ -252,7 +298,9 @@ class OeloPatternsCard extends HTMLElement {
     }
 
     if (this._error) {
-      this.patternsList.innerHTML = `<div class="error">${this._escapeHtml(this._error)}</div>`;
+      this.patternsList.innerHTML = `<div class="error" role="alert">${this._escapeHtml(this._error)}</div>
+        <mwc-button class="retry-btn">Retry</mwc-button>`;
+      this.patternsList.querySelector('.retry-btn').addEventListener('click', () => this._loadPatterns());
       return;
     }
 
@@ -327,6 +375,10 @@ class OeloPatternsCard extends HTMLElement {
   }
 
   async _capturePattern() {
+    if (!this._hass?.states?.[this.entityId]) {
+      await this._loadPatterns();
+      return;
+    }
     // Remind user to set pattern in Oelo app first
     const confirmed = confirm(
       'Make sure you have set your desired pattern in the Oelo app first.\n\n' +
@@ -342,7 +394,7 @@ class OeloPatternsCard extends HTMLElement {
       await this._hass.callService('oelo_lights', 'capture_effect', {
         entity_id: this.entityId,
         effect_name: patternName.trim() || undefined,
-      });
+      }, undefined, false);
       
       this._showNotification('Pattern captured successfully!', 'success');
       await this._loadPatterns();
@@ -358,7 +410,7 @@ class OeloPatternsCard extends HTMLElement {
       await this._hass.callService('oelo_lights', 'apply_effect', {
         entity_id: this.entityId,
         effect_id: patternId,
-      });
+      }, undefined, false);
       
       this._showNotification('Pattern applied!', 'success');
     } catch (error) {
@@ -378,7 +430,7 @@ class OeloPatternsCard extends HTMLElement {
         entity_id: this.entityId,
         effect_id: pattern.id,
         new_name: newName.trim(),
-      });
+      }, undefined, false);
       
       this._showNotification('Pattern renamed!', 'success');
       await this._loadPatterns();
@@ -396,7 +448,7 @@ class OeloPatternsCard extends HTMLElement {
       await this._hass.callService('oelo_lights', 'delete_effect', {
         entity_id: this.entityId,
         effect_id: patternId,
-      });
+      }, undefined, false);
       
       this._showNotification('Pattern deleted!', 'success');
       await this._loadPatterns();
@@ -433,22 +485,71 @@ class OeloPatternsCard extends HTMLElement {
     return document.createElement('oelo-patterns-card-editor');
   }
 
-  static getStubConfig() {
+  static getStubConfig(hass) {
+    const entity = Object.entries(hass?.states || {}).find(([id, state]) =>
+      id.startsWith('light.') && `${id} ${state.attributes?.friendly_name || ''}`.toLowerCase().includes('oelo')
+    );
     return {
       type: 'custom:oelo-patterns-card',
-      entity: 'light.oelo_lights_zone_1',
+      entity: entity?.[0] || '',
     };
   }
 }
 
-customElements.define('oelo-patterns-card', OeloPatternsCard);
+class OeloPatternsCardEditor extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: 'open' });
+    this.shadowRoot.innerHTML = `
+      <style>
+        label { display: flex; flex-direction: column; gap: 8px; margin: 16px 0; }
+        input { padding: 12px; font: inherit; color: var(--primary-text-color);
+          background: var(--card-background-color, white); border: 1px solid var(--divider-color, #888);
+          border-radius: 4px; }
+        p { color: var(--secondary-text-color); }
+      </style>
+      <label for="entity">Zone light entity
+        <input id="entity" list="entities" placeholder="light.oelo_lights_ha_zone_1" autocomplete="off">
+      </label>
+      <datalist id="entities"></datalist>
+      <p>Choose or enter the actual light entity for this zone.</p>
+      <label for="title">Title <input id="title" placeholder="Oelo Patterns"></label>
+    `;
+    for (const field of ['entity', 'title']) {
+      this.shadowRoot.getElementById(field).addEventListener('change', event => {
+        this._config = { ...this._config, [field]: event.target.value.trim() };
+        this.dispatchEvent(new CustomEvent('config-changed', {
+          bubbles: true, composed: true, detail: { config: this._config },
+        }));
+      });
+    }
+  }
+
+  setConfig(config) {
+    this._config = { ...config };
+    for (const field of ['entity', 'title']) this.shadowRoot.getElementById(field).value = config[field] || '';
+  }
+
+  set hass(hass) {
+    const options = Object.entries(hass?.states || {}).filter(([id]) => id.startsWith('light.')).map(([id, state]) => {
+      const option = document.createElement('option');
+      option.value = id;
+      option.textContent = state.attributes?.friendly_name || id;
+      return option;
+    });
+    this.shadowRoot.getElementById('entities').replaceChildren(...options);
+  }
+}
+
+if (!customElements.get('oelo-patterns-card')) customElements.define('oelo-patterns-card', OeloPatternsCard);
+if (!customElements.get('oelo-patterns-card-editor')) customElements.define('oelo-patterns-card-editor', OeloPatternsCardEditor);
 
 // Register card with Home Assistant
 window.customCards = window.customCards || [];
-window.customCards.push({
+if (!window.customCards.some(card => card.type === 'oelo-patterns-card')) window.customCards.push({
   type: 'oelo-patterns-card',
   name: 'Oelo Patterns',
   description: 'Manage Oelo light patterns',
   preview: true,
-  documentationURL: 'https://github.com/curtiside/oelo_lights_ha',
+  documentationURL: 'https://github.com/rogersmj/oelo_lights_ha',
 });

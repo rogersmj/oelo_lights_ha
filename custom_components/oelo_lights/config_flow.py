@@ -1,9 +1,12 @@
 """Config flow for Oelo Lights integration.
 
-Handles initial setup (IP validation) and multi-step options flow.
+Collects controller, zone, and spotlight settings before creating entities.
+Existing controllers can change those settings through the options flow.
 
 Config Flow Steps:
 - user: Initial setup - IP address entry and validation
+- zones: Select active zones and polling settings
+- spotlight: Configure the optional built-in spotlight plan, then create the entry
 - reconfigure: Reconfigure existing controller IP address
 - Options flow (multi-step):
   - init: Basic settings (zones, polling)
@@ -26,7 +29,7 @@ Multi-step flow organized by category. Each step collects related settings:
 Example Usage:
     # Initial setup via UI:
     Settings → Devices & Services → Add Integration → oelo_lights_ha
-    # Enter IP address → Submit
+    # Enter IP address → Choose zones → Confirm spotlight settings
     
     # Configure options:
     Settings → Devices & Services → oelo_lights_ha → Configure
@@ -171,6 +174,67 @@ STEP_USER_DATA_SCHEMA = vol.Schema({
     vol.Required(CONF_IP_ADDRESS): str, 
 })
 
+
+def _default_options() -> dict[str, Any]:
+    return {
+        CONF_ZONES: list(DEFAULT_ZONES),
+        CONF_POLL_INTERVAL: DEFAULT_POLL_INTERVAL,
+        CONF_AUTO_POLL: DEFAULT_AUTO_POLL,
+        CONF_COMMAND_TIMEOUT: DEFAULT_COMMAND_TIMEOUT,
+        CONF_DEBUG_LOGGING: DEFAULT_DEBUG_LOGGING,
+        CONF_MAX_LEDS: DEFAULT_MAX_LEDS,
+        CONF_SPOTLIGHT_PLAN_LIGHTS: DEFAULT_SPOTLIGHT_PLAN_LIGHTS,
+        CONF_VERIFY_COMMANDS: DEFAULT_VERIFY_COMMANDS,
+        CONF_VERIFICATION_RETRIES: DEFAULT_VERIFICATION_RETRIES,
+        CONF_VERIFICATION_DELAY: DEFAULT_VERIFICATION_DELAY,
+        CONF_VERIFICATION_TIMEOUT: DEFAULT_VERIFICATION_TIMEOUT,
+    }
+
+
+def _selected_zones(zones: Any) -> list[int]:
+    if not isinstance(zones, list):
+        zones = [zones]
+    return list(dict.fromkeys(int(zone) for zone in zones if str(zone) in ("1", "2", "3", "4", "5", "6")))
+
+
+def _basic_settings_schema(options: dict[str, Any]) -> vol.Schema:
+    zones = _selected_zones(options.get(CONF_ZONES, DEFAULT_ZONES))
+    return vol.Schema({
+        vol.Required(CONF_ZONES, default=[str(zone) for zone in zones]):
+            cv.multi_select({str(i): f"Zone {i}" for i in range(1, 7)}),
+        vol.Optional(CONF_POLL_INTERVAL, default=options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)):
+            vol.All(vol.Coerce(int), vol.Range(min=10, max=3600)),
+        vol.Optional(CONF_AUTO_POLL, default=options.get(CONF_AUTO_POLL, DEFAULT_AUTO_POLL)): bool,
+    })
+
+
+def _spotlight_settings_schema(options: dict[str, Any]) -> vol.Schema:
+    return vol.Schema({
+        vol.Optional(CONF_MAX_LEDS, default=options.get(CONF_MAX_LEDS, DEFAULT_MAX_LEDS)):
+            vol.All(vol.Coerce(int), vol.Range(min=1, max=500)),
+        vol.Optional(CONF_SPOTLIGHT_PLAN_LIGHTS, default=options.get(CONF_SPOTLIGHT_PLAN_LIGHTS, DEFAULT_SPOTLIGHT_PLAN_LIGHTS)): str,
+    })
+
+
+def _spotlight_display(options: dict[str, Any]) -> str:
+    normalized = normalize_led_indices(
+        options.get(CONF_SPOTLIGHT_PLAN_LIGHTS, DEFAULT_SPOTLIGHT_PLAN_LIGHTS),
+        options.get(CONF_MAX_LEDS, DEFAULT_MAX_LEDS),
+    )
+    if not normalized:
+        return "None"
+    indices = normalized.split(",")
+    return normalized if len(indices) <= 10 else f"{','.join(indices[:10])},... ({len(indices)} total)"
+
+
+def _save_spotlight_options(options: dict[str, Any], user_input: dict[str, Any]) -> None:
+    options.update(user_input)
+    options[CONF_SPOTLIGHT_PLAN_LIGHTS] = normalize_led_indices(
+        options.get(CONF_SPOTLIGHT_PLAN_LIGHTS, DEFAULT_SPOTLIGHT_PLAN_LIGHTS),
+        options.get(CONF_MAX_LEDS, DEFAULT_MAX_LEDS),
+    )
+
+
 class OeloLightsConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle config flow for Oelo Lights integration.
     
@@ -178,6 +242,12 @@ class OeloLightsConfigFlow(ConfigFlow, domain=DOMAIN):
     """
 
     VERSION = 1
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._data: dict[str, Any] = {}
+        self._options = _default_options()
+        self._title = "Oelo lights"
 
     @staticmethod
     @callback
@@ -204,24 +274,9 @@ class OeloLightsConfigFlow(ConfigFlow, domain=DOMAIN):
                 await self.async_set_unique_id(user_input[CONF_IP_ADDRESS], raise_on_progress=False)
                 self._abort_if_unique_id_configured()
 
-                # Set default options
-                return self.async_create_entry(
-                    title=info["title"],
-                    data=user_input,
-                    options={
-                        CONF_ZONES: DEFAULT_ZONES,
-                        CONF_POLL_INTERVAL: DEFAULT_POLL_INTERVAL,
-                        CONF_AUTO_POLL: DEFAULT_AUTO_POLL,
-                        CONF_COMMAND_TIMEOUT: DEFAULT_COMMAND_TIMEOUT,
-                        CONF_DEBUG_LOGGING: DEFAULT_DEBUG_LOGGING,
-                        CONF_MAX_LEDS: DEFAULT_MAX_LEDS,
-                        CONF_SPOTLIGHT_PLAN_LIGHTS: DEFAULT_SPOTLIGHT_PLAN_LIGHTS,
-                        CONF_VERIFY_COMMANDS: DEFAULT_VERIFY_COMMANDS,
-                        CONF_VERIFICATION_RETRIES: DEFAULT_VERIFICATION_RETRIES,
-                        CONF_VERIFICATION_DELAY: DEFAULT_VERIFICATION_DELAY,
-                        CONF_VERIFICATION_TIMEOUT: DEFAULT_VERIFICATION_TIMEOUT,
-                    }
-                )
+                self._data = dict(user_input)
+                self._title = info["title"]
+                return await self.async_step_zones()
 
             except InvalidIP:
                 errors["base"] = "invalid_ip"
@@ -238,6 +293,31 @@ class OeloLightsConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=STEP_USER_DATA_SCHEMA,
             errors=errors,
             description_placeholders={"error_message": errors.get("base", "")} 
+        )
+
+    async def async_step_zones(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Choose active zones before Home Assistant creates any entities."""
+        errors = {}
+        if user_input is not None:
+            zones = _selected_zones(user_input.get(CONF_ZONES, []))
+            if zones:
+                self._options.update(user_input)
+                self._options[CONF_ZONES] = zones
+                return await self.async_step_spotlight()
+            errors[CONF_ZONES] = "no_zones"
+        return self.async_show_form(
+            step_id="zones", data_schema=_basic_settings_schema(self._options), errors=errors
+        )
+
+    async def async_step_spotlight(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Collect the built-in spotlight settings, then finish setup."""
+        if user_input is not None:
+            self._abort_if_unique_id_configured()
+            _save_spotlight_options(self._options, user_input)
+            return self.async_create_entry(title=self._title, data=self._data, options=self._options)
+        return self.async_show_form(
+            step_id="spotlight", data_schema=_spotlight_settings_schema(self._options),
+            description_placeholders={"current_lights": _spotlight_display(self._options)},
         )
 
 
@@ -323,28 +403,6 @@ class OeloLightsOptionsFlowHandler(OptionsFlow):
         """Return config entry."""
         return self._config_entry
 
-    def _get_spotlight_plan_lights_display(self, lights_str: str, max_leds: int = DEFAULT_MAX_LEDS) -> str:
-        """Format spotlight plan lights for display.
-        
-        Normalizes and formats LED indices string. Truncates long lists.
-        
-        Args:
-            lights_str: Comma-delimited LED indices string
-            max_leds: Maximum LEDs for validation
-            
-        Returns:
-            Formatted display string (e.g., "1,2,3,4" or "1,2,3,...,40 total")
-        """
-        if not lights_str:
-            return "None"
-        normalized = normalize_led_indices(lights_str, max_leds)
-        if not normalized:
-            return "None"
-        indices = normalized.split(",")
-        if len(indices) <= 10:
-            return normalized
-        return f"{','.join(indices[:10])},... ({len(indices)} total)"
-
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -353,43 +411,20 @@ class OeloLightsOptionsFlowHandler(OptionsFlow):
         Collects: zones (multi-select), poll interval, auto poll.
         Proceeds to spotlight step on submit.
         """
+        errors = {}
         if user_input is not None:
-            self._options.update(user_input)
-            # Convert zone strings to integers
-            if CONF_ZONES in user_input:
-                zones = user_input[CONF_ZONES]
-                if isinstance(zones, list):
-                    self._options[CONF_ZONES] = [int(z) for z in zones if str(z).isdigit()]
-                elif isinstance(zones, str) and zones.isdigit():
-                    self._options[CONF_ZONES] = [int(zones)]
-            return await self.async_step_spotlight()
-
-        options = self.config_entry.options
-        self._options = dict(options)
-        
-        # Convert zones to strings for multi_select
-        current_zones = options.get(CONF_ZONES, DEFAULT_ZONES)
-        if isinstance(current_zones, list):
-            zone_defaults = [str(z) for z in current_zones if 1 <= z <= 6]
+            zones = _selected_zones(user_input.get(CONF_ZONES, []))
+            if zones:
+                self._options.update(user_input)
+                self._options[CONF_ZONES] = zones
+                return await self.async_step_spotlight()
+            errors[CONF_ZONES] = "no_zones"
         else:
-            zone_defaults = [str(z) for z in DEFAULT_ZONES]
-        
-        data_schema = vol.Schema({
-            vol.Optional(
-                CONF_ZONES,
-                default=zone_defaults,
-            ): cv.multi_select({str(i): f"Zone {i}" for i in range(1, 7)}),
-            vol.Optional(
-                CONF_POLL_INTERVAL,
-                default=options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL),
-            ): vol.All(vol.Coerce(int), vol.Range(min=10, max=3600)),
-            vol.Optional(
-                CONF_AUTO_POLL,
-                default=options.get(CONF_AUTO_POLL, DEFAULT_AUTO_POLL),
-            ): bool,
-        })
+            self._options = {**_default_options(), **self.config_entry.options}
 
-        return self.async_show_form(step_id="init", data_schema=data_schema)
+        return self.async_show_form(
+            step_id="init", data_schema=_basic_settings_schema(self._options), errors=errors
+        )
 
     async def async_step_spotlight(
         self, user_input: dict[str, Any] | None = None
@@ -400,38 +435,14 @@ class OeloLightsOptionsFlowHandler(OptionsFlow):
         Normalizes LED indices on submit. Proceeds to verification step.
         """
         if user_input is not None:
-            self._options.update(user_input)
-            # Normalize spotlight plan lights
-            if CONF_SPOTLIGHT_PLAN_LIGHTS in user_input:
-                max_leds = user_input.get(CONF_MAX_LEDS, self._options.get(CONF_MAX_LEDS, DEFAULT_MAX_LEDS))
-                spotlight_lights_raw = user_input[CONF_SPOTLIGHT_PLAN_LIGHTS]
-                if spotlight_lights_raw:
-                    self._options[CONF_SPOTLIGHT_PLAN_LIGHTS] = normalize_led_indices(spotlight_lights_raw, max_leds)
-                else:
-                    self._options[CONF_SPOTLIGHT_PLAN_LIGHTS] = ""
+            _save_spotlight_options(self._options, user_input)
             return await self.async_step_verification()
 
         options = self._options if self._options else self.config_entry.options
-        
-        spotlight_lights = options.get(CONF_SPOTLIGHT_PLAN_LIGHTS, DEFAULT_SPOTLIGHT_PLAN_LIGHTS)
-        max_leds = options.get(CONF_MAX_LEDS, DEFAULT_MAX_LEDS)
-        spotlight_display = self._get_spotlight_plan_lights_display(spotlight_lights, max_leds)
-        
-        data_schema = vol.Schema({
-            vol.Optional(
-                CONF_MAX_LEDS,
-                default=options.get(CONF_MAX_LEDS, DEFAULT_MAX_LEDS),
-            ): vol.All(vol.Coerce(int), vol.Range(min=1, max=500)),
-            vol.Optional(
-                CONF_SPOTLIGHT_PLAN_LIGHTS,
-                default=spotlight_lights,
-            ): str,
-        })
-
         return self.async_show_form(
             step_id="spotlight",
-            data_schema=data_schema,
-            description_placeholders={"current_lights": spotlight_display}
+            data_schema=_spotlight_settings_schema(options),
+            description_placeholders={"current_lights": _spotlight_display(options)}
         )
 
     async def async_step_verification(

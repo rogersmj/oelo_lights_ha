@@ -17,13 +17,15 @@ Storage: {DOMAIN}_patterns_{entry_id}.json (up to 200 patterns per controller)
 """
 
 from __future__ import annotations
-import shutil
+import hashlib
 import logging
 import asyncio
 from pathlib import Path
+from urllib.parse import urlsplit
 from homeassistant.core import HomeAssistant
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN, DEFAULT_ZONES, CONF_ZONES
 from .services import async_register_services
@@ -42,92 +44,93 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up the Oelo Lights integration from a config entry."""
     # Copy Lovelace card and register resource when integration is added
     await _install_lovelace_card(hass)
-    
-    # Try to add card to dashboard automatically
-    await _add_card_to_dashboard(hass, entry)
-    
+    _sync_zone_entities(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, ["light"])
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+    await _add_card_to_dashboard(hass, entry)
     return True
 
+
+async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Apply saved zone and controller options without requiring a restart."""
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+def _sync_zone_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Disable deselected zones while preserving entity IDs and user choices."""
+    registry = er.async_get(hass)
+    zones = entry.options.get(CONF_ZONES, DEFAULT_ZONES)
+    if not isinstance(zones, list):
+        zones = DEFAULT_ZONES
+    selected = {str(zone) for zone in zones}
+    for zone in range(1, 7):
+        entity_id = registry.async_get_entity_id("light", DOMAIN, f"{entry.entry_id}_zone_{zone}")
+        if entity_id is None:
+            continue
+        entity = registry.async_get(entity_id)
+        if str(zone) not in selected and entity.disabled_by is None:
+            registry.async_update_entity(entity_id, disabled_by=er.RegistryEntryDisabler.INTEGRATION)
+        elif str(zone) in selected and entity.disabled_by is er.RegistryEntryDisabler.INTEGRATION:
+            registry.async_update_entity(entity_id, disabled_by=None)
+
 async def _install_lovelace_card(hass: HomeAssistant) -> None:
-    """Copy Lovelace card to www directory and register as resource."""
+    """Install the shipped card by content and give each revision a new URL."""
     try:
-        # Get paths
         integration_dir = Path(__file__).parent
         card_source = integration_dir / "www" / "oelo-patterns-card-simple.js"
         www_dir = Path(hass.config.path("www"))
         card_dest = www_dir / "oelo-patterns-card-simple.js"
-        
-        # Create www directory if it doesn't exist
-        www_dir.mkdir(parents=True, exist_ok=True)
-        
-        # Copy card if source exists (use executor to avoid blocking I/O)
-        card_installed = False
-        if card_source.exists():
-            def _copy_card():
-                if not card_dest.exists():
-                    shutil.copy2(card_source, card_dest)
-                    return True
-                elif card_source.stat().st_mtime > card_dest.stat().st_mtime:
-                    shutil.copy2(card_source, card_dest)
-                    return True
-                return False
-            
-            card_installed = await hass.async_add_executor_job(_copy_card)
-            if card_installed:
-                _LOGGER.info("Lovelace card installed/updated at %s", card_dest)
-        
-        # Try to register as Lovelace resource (always try if card exists)
-        if card_dest.exists():
-            _LOGGER.info("Card file exists, attempting to register Lovelace resource...")
-            await _register_lovelace_resource(hass)
-        elif card_installed:
-            await _register_lovelace_resource(hass)
-            
-    except Exception as e:
-        # Don't fail integration setup if card copy fails
-        _LOGGER.warning("Could not install Lovelace card: %s", e)
 
-async def _register_lovelace_resource(hass: HomeAssistant) -> None:
-    """Register Lovelace card as a resource automatically."""
-    try:
-        # Wait for Lovelace to be available
-        max_attempts = 10
-        for attempt in range(max_attempts):
-            if "lovelace" in hass.config.components:
-                break
-            await asyncio.sleep(1)
-        
-        if "lovelace" not in hass.config.components:
-            _LOGGER.warning("Lovelace not available, card resource will need manual registration")
-            return
-        
-        # Try multiple methods to register the resource
-        resource_url = "/local/oelo-patterns-card-simple.js"
-        resource_type = "module"
-        
-        # Method 1: Use frontend component to load globally (works without resource registration)
-        # Note: ResourceStorage API was deprecated in HA 2025.12, using frontend method instead
-        try:
-            # This loads the JS globally, making the card available without manual resource addition
-            from homeassistant.components.frontend import add_extra_js_url
-            add_extra_js_url(hass, resource_url, es5=False)
-            _LOGGER.info("✓ Lovelace card loaded automatically via frontend component")
-            return
-        except ImportError as e:
-            # Frontend component not available
-            _LOGGER.debug("Frontend component not available: %s", e)
-        except Exception as e:
-            _LOGGER.warning("Frontend component method failed: %s", e, exc_info=True)
-        
-        # If all methods fail, log instructions with full error details
-        _LOGGER.warning("Could not auto-register Lovelace resource. Add manually: Settings → Dashboards → Resources → URL: %s, Type: %s", resource_url, resource_type)
-        _LOGGER.warning("This is required for the pattern management card to work. The card file is available at %s", resource_url)
-            
-    except ImportError as e:
-        _LOGGER.error("Lovelace API not available: %s. Add resource manually: Settings → Dashboards → Resources", e, exc_info=True)
-    except Exception as e:
-        _LOGGER.error("Could not register Lovelace resource: %s. Add manually: Settings → Dashboards → Resources", e, exc_info=True)
+        def _copy_card() -> str:
+            content = card_source.read_bytes()
+            www_dir.mkdir(parents=True, exist_ok=True)
+            if not card_dest.exists() or card_dest.read_bytes() != content:
+                card_dest.write_bytes(content)
+            digest = hashlib.sha256(content).hexdigest()[:12]
+            return f"/local/oelo-patterns-card-simple.js?v={digest}"
+
+        resource_url = await hass.async_add_executor_job(_copy_card)
+        await _register_lovelace_resource(hass, resource_url)
+    except Exception:
+        _LOGGER.exception("Could not install the Oelo pattern card")
+
+
+def _is_oelo_card_resource(url: str) -> bool:
+    parts = urlsplit(url)
+    return not parts.scheme and not parts.netloc and parts.path in (
+        "/local/oelo-patterns-card-simple.js", "/local/oelo-patterns-card.js"
+    )
+
+
+async def _register_lovelace_resource(hass: HomeAssistant, resource_url: str) -> None:
+    """Migrate stored Oelo resources to one current module URL."""
+    from homeassistant.components.lovelace.resources import ResourceStorageCollection
+
+    lovelace = hass.data.get("lovelace")
+    resources = getattr(lovelace, "resources", None)
+    if isinstance(lovelace, dict):
+        resources = lovelace.get("resources")
+    if isinstance(resources, ResourceStorageCollection):
+        if not resources.loaded:
+            await resources.async_load()
+            resources.loaded = True
+        existing = [item for item in resources.async_items() if _is_oelo_card_resource(item.get("url", ""))]
+        if existing:
+            if existing[0].get("url") != resource_url or existing[0].get("type") != "module":
+                await resources.async_update_item(
+                    existing[0]["id"], {"url": resource_url, "res_type": "module"}
+                )
+            for duplicate in existing[1:]:
+                await resources.async_delete_item(duplicate["id"])
+        else:
+            await resources.async_create_item({"url": resource_url, "res_type": "module"})
+        return
+
+    # YAML resources are user-managed. The frontend module also makes the card
+    # available when no editable Lovelace resource collection exists.
+    from homeassistant.components.frontend import add_extra_js_url
+
+    add_extra_js_url(hass, resource_url, es5=False)
 
 async def _add_card_to_dashboard(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Try to automatically add pattern management card to dashboard."""
@@ -143,12 +146,20 @@ async def _add_card_to_dashboard(hass: HomeAssistant, entry: ConfigEntry) -> Non
             _LOGGER.warning("Lovelace not available after %d attempts - pattern management card not added", max_attempts)
             return
         
-        # Get first zone entity ID
+        # Read the actual entity ID, including user renames and HA suffixes.
         zones = entry.options.get(CONF_ZONES, DEFAULT_ZONES)
-        if not zones:
+        if not isinstance(zones, list):
             zones = DEFAULT_ZONES
-        first_zone = zones[0] if isinstance(zones, list) else DEFAULT_ZONES[0]
-        entity_id = f"light.{DOMAIN}_zone_{first_zone}"
+        registry = er.async_get(hass)
+        entity_id = None
+        for zone in zones:
+            candidate = registry.async_get_entity_id("light", DOMAIN, f"{entry.entry_id}_zone_{zone}")
+            if candidate and registry.async_get(candidate).disabled_by is None:
+                entity_id = candidate
+                break
+        if entity_id is None:
+            _LOGGER.debug("No enabled zone entity is available for the pattern card")
+            return
         
         _LOGGER.info("Attempting to add pattern management card to dashboard for entity %s", entity_id)
         
@@ -265,7 +276,7 @@ async def _add_card_to_dashboard(hass: HomeAssistant, entry: ConfigEntry) -> Non
                 else:
                     config["views"] = views
                 
-                _LOGGER.debug("Saving config structure: %s", json.dumps(config, indent=2)[:200])
+                _LOGGER.debug("Saving Oelo pattern card to the Overview dashboard")
                 await storage.async_save(config)
                 _LOGGER.info("✓ Dashboard config saved successfully - pattern management card should be visible")
                 return
@@ -308,4 +319,4 @@ async def _add_card_to_dashboard(hass: HomeAssistant, entry: ConfigEntry) -> Non
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
-    return await hass.config_entries.async_forward_entry_unload(entry, "light")
+    return await hass.config_entries.async_unload_platforms(entry, ["light"])
