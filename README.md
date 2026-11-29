@@ -321,6 +321,24 @@ Oelo Lights controller uses open HTTP API with no authentication:
 
 Issues/PRs welcome: https://github.com/curtiside/oelo_lights_ha
 
+### Releases
+
+Every push to `main`, including a merged pull request, publishes a numbered
+GitHub release after hassfest, HACS validation, and the release tests pass. The
+first release is `v2.0.2`. Later releases increment the patch number automatically,
+so normal changes do not need a manual version bump. Set a higher version in
+`custom_components/oelo_lights/manifest.json` for a minor or major release.
+
+Each release tag contains the matching manifest version and the code from that
+merge. Automatic version changes stay in the tagged release commit; the workflow
+does not commit back to `main`. HACS installs the tagged version from this fork.
+Release notes come from GitHub's generated notes.
+
+The workflow uses the built-in `GITHUB_TOKEN` and needs no additional secrets.
+Runs queue without canceling previous merges. If a release fails, rerun its
+workflow in GitHub Actions. An existing tag or release is reused on retry. The
+manual **Run workflow** action on `main` can also finish a release.
+
 ## Support
 
 - **GitHub Issues**: [Report an issue](https://github.com/curtiside/oelo_lights_ha/issues)

@@ -1,7 +1,7 @@
 {
   "domain": "oelo_lights",
   "name": "oelo_lights_ha",
-  "codeowners": ["@curtiside"],
+  "codeowners": ["@rogersmj"],
   "config_flow": true,
   "dependencies": [],
   "documentation": "https://web.api.cindev.com/oelo/docs/integration.pdf",
@@ -9,5 +9,5 @@
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/curtiside/oelo_lights_ha/issues",
   "requirements": [],
-  "version": "2.0.1"
+  "version": "2.0.2"
 }
