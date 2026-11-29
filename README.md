@@ -21,13 +21,13 @@ head -200 custom_components/oelo_lights/services.py
 ### HACS (Recommended)
 
 1. Install [HACS](https://hacs.xyz/docs/setup/download) if needed
-2. HACS → Integrations → Custom repositories → Add `https://github.com/curtiside/oelo_lights_ha` (Category: Integration)
+2. HACS → Integrations → Custom repositories → Add `https://github.com/rogersmj/oelo_lights_ha` (Category: Integration)
 3. Search "oelo_lights_ha" → Download → Restart
 
 ### Manual
 
 ```bash
-git clone https://github.com/curtiside/oelo_lights_ha.git
+git clone https://github.com/rogersmj/oelo_lights_ha.git
 cp -r oelo_lights_ha/custom_components/oelo_lights /config/custom_components/
 # Restart Home Assistant
 ```
@@ -319,7 +319,7 @@ Oelo Lights controller uses open HTTP API with no authentication:
 
 ## Contributing
 
-Issues/PRs welcome: https://github.com/curtiside/oelo_lights_ha
+Issues/PRs welcome: https://github.com/rogersmj/oelo_lights_ha
 
 ### Releases
 
@@ -341,7 +341,7 @@ manual **Run workflow** action on `main` can also finish a release.
 
 ## Support
 
-- **GitHub Issues**: [Report an issue](https://github.com/curtiside/oelo_lights_ha/issues)
+- **GitHub Issues**: [Report an issue](https://github.com/rogersmj/oelo_lights_ha/issues)
 - **Home Assistant Community**: [Home Assistant Community Forum](https://community.home-assistant.io)
 
 ## License
