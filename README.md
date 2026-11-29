@@ -21,13 +21,13 @@ head -200 custom_components/oelo_lights/services.py
 ### HACS (Recommended)
 
 1. Install [HACS](https://hacs.xyz/docs/setup/download) if needed
-2. HACS → Integrations → Custom repositories → Add `https://github.com/curtiside/oelo_lights_ha` (Category: Integration)
+2. HACS → Integrations → Custom repositories → Add `https://github.com/rogersmj/oelo_lights_ha` (Category: Integration)
 3. Search "oelo_lights_ha" → Download → Restart
 
 ### Manual
 
 ```bash
-git clone https://github.com/curtiside/oelo_lights_ha.git
+git clone https://github.com/rogersmj/oelo_lights_ha.git
 cp -r oelo_lights_ha/custom_components/oelo_lights /config/custom_components/
 # Restart Home Assistant
 ```
@@ -319,11 +319,29 @@ Oelo Lights controller uses open HTTP API with no authentication:
 
 ## Contributing
 
-Issues/PRs welcome: https://github.com/curtiside/oelo_lights_ha
+Issues/PRs welcome: https://github.com/rogersmj/oelo_lights_ha
+
+### Releases
+
+Every push to `main`, including a merged pull request, publishes a numbered
+GitHub release after hassfest, HACS validation, and the release tests pass. The
+first release is `v2.0.2`. Later releases increment the patch number automatically,
+so normal changes do not need a manual version bump. Set a higher version in
+`custom_components/oelo_lights/manifest.json` for a minor or major release.
+
+Each release tag contains the matching manifest version and the code from that
+merge. Automatic version changes stay in the tagged release commit; the workflow
+does not commit back to `main`. HACS installs the tagged version from this fork.
+Release notes come from GitHub's generated notes.
+
+The workflow uses the built-in `GITHUB_TOKEN` and needs no additional secrets.
+Runs queue without canceling previous merges. If a release fails, rerun its
+workflow in GitHub Actions. An existing tag or release is reused on retry. The
+manual **Run workflow** action on `main` can also finish a release.
 
 ## Support
 
-- **GitHub Issues**: [Report an issue](https://github.com/curtiside/oelo_lights_ha/issues)
+- **GitHub Issues**: [Report an issue](https://github.com/rogersmj/oelo_lights_ha/issues)
 - **Home Assistant Community**: [Home Assistant Community Forum](https://community.home-assistant.io)
 
 ## License

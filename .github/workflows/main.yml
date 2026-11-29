@@ -1,10 +1,19 @@
-name: Validate with hassfest and HACS
+name: Validate and release
 
 on:
   push:
   pull_request:
   schedule:
     - cron:  '0 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Keep pending main merges instead of replacing them with the newest run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  queue: max
 
 jobs:
   hassfest:
@@ -21,3 +30,45 @@ jobs:
         uses: hacs/action@22.5.0
         with:
           category: integration
+
+  release-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test release preparation
+        run: python3 -m unittest discover -s test -p test_release.py
+
+  release:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [hassfest, hacs, release-tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Prepare versioned release
+        id: prepare
+        run: python3 .github/scripts/prepare_release.py
+      - name: Push release tag
+        env:
+          RELEASE_TAG: ${{ steps.prepare.outputs.tag }}
+        run: git push origin "refs/tags/$RELEASE_TAG"
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.prepare.outputs.tag }}
+        run: |
+          # Re-running a partially completed release reuses its tag and release.
+          published_tags=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+          while IFS= read -r tag; do
+            if [[ "$tag" == "$RELEASE_TAG" ]]; then
+              echo "$RELEASE_TAG is already published."
+              exit 0
+            fi
+          done <<< "$published_tags"
+          gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --generate-notes --latest
