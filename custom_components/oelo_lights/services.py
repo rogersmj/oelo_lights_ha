@@ -381,12 +381,13 @@ def async_register_services(hass: HomeAssistant) -> None:
         }),
     )
     
-    # Register alias for backward compatibility (card uses list_patterns)
+    # Older cards do not request response data. Keep their read calls valid so
+    # they can be edited or refreshed without generating a notification loop.
     hass.services.async_register(
         DOMAIN,
         "list_patterns",
         _list_patterns_wrapper,
-        supports_response=SupportsResponse.ONLY,
+        supports_response=SupportsResponse.OPTIONAL,
         schema=vol.Schema({
             vol.Required("entity_id"): str,
         }),

@@ -15,8 +15,8 @@
     const settle = () => new Promise(resolve => setTimeout(resolve, 0));
     const assert = (condition, message) => { if (!condition) throw new Error(message); };
 
-    async function makeCard(zone, initialPatterns = []) {
-      const state = { calls: [], patterns: initialPatterns, notifications: [], captureError: null, subscriptions: 0, unsubscriptions: 0 };
+    async function makeCard(zone, initialPatterns = [], options = {}) {
+      const state = { calls: [], patterns: initialPatterns, notifications: [], backendToasts: [], listError: null, captureError: null, subscriptions: 0, unsubscriptions: 0 };
       const card = document.createElement('oelo-patterns-card');
       card.setConfig({ entity: `light.oelo_lights_ha_zone_${zone}`, title: `Zone ${zone} patterns` });
       card.addEventListener('hass-notification', event => state.notifications.push(event));
@@ -29,11 +29,20 @@
             return () => { state.unsubscriptions++; };
           }
         },
-        states: { [card.entityId]: { state: 'on', attributes: { effect_list: initialPatterns.map(pattern => pattern.name) } } },
-        async callService(domain, service, data, target, notifyOnError, returnResponse) {
+        states: options.missingEntity ? {} : { [card.entityId]: { state: 'on', attributes: { effect_list: initialPatterns.map(pattern => pattern.name) } } },
+        async callWS(message) {
+          assert(message.type === 'call_service', 'Wrong WebSocket request type');
+          return this.callService(message.domain, message.service, message.service_data, message.target, false, message.return_response);
+        },
+        async callService(domain, service, data, target, notifyOnError = true, returnResponse = false) {
           state.calls.push({ domain, service, data, returnResponse });
           assert(domain === 'oelo_lights', 'Wrong action domain');
           if (service === 'list_effects' || service === 'list_patterns') {
+            const error = state.listError || (!returnResponse && 'The action requires responses and must be called with return_response=True.');
+            if (error) {
+              if (notifyOnError) state.backendToasts.push(error);
+              throw new Error(error);
+            }
             return { context: {}, ...(returnResponse ? { response: { patterns: structuredClone(state.patterns) } } : {}) };
           }
           assert(['capture_effect', 'apply_effect', 'rename_effect', 'delete_effect'].includes(service), `Unregistered action: ${service}`);
@@ -69,6 +78,62 @@
         const { card, state } = await makeCard(1, [{ id: 'saved', name: 'Saved holiday' }]);
         assert(state.calls[0].returnResponse === true, 'The card did not request action response data');
         assert(card.querySelector('.pattern-name')?.textContent === 'Saved holiday', 'Saved patterns did not render');
+      });
+
+      await test('Loading failures stay in the card without an endless notification or request loop', async () => {
+        const { card, state } = await makeCard(1);
+        state.listError = 'The action requires responses and must be called with return_response=True.';
+        await card._loadPatterns();
+        const calls = state.calls.length;
+        for (let update = 0; update < 10; update++) {
+          card.hass = { ...card.hass, states: { [card.entityId]: {
+            state: String(update), attributes: { effect_list: [String(update)] }
+          } } };
+          await settle();
+        }
+        assert(state.backendToasts.length === 0, 'Pattern loads generated global Home Assistant error toasts');
+        assert(state.calls.length === calls, 'A failed load kept retrying during dashboard updates');
+        assert(card.querySelector('.patterns-list').textContent.includes('return_response=True'), 'The load error was hidden');
+        state.listError = null;
+        state.patterns = [{ id: 'recovered', name: 'Recovered pattern' }];
+        card.querySelector('.retry-btn').click();
+        await settle();
+        assert(card.querySelector('.pattern-name')?.textContent === 'Recovered pattern', 'Retry did not recover after the error cleared');
+        assert(state.backendToasts.length === 0, 'Retry generated a global error toast');
+      });
+
+      await test('A missing entity stays editable without sending invalid actions', async () => {
+        const { card, state } = await makeCard(1, [], { missingEntity: true });
+        assert(state.calls.length === 0, 'The missing entity generated an action request');
+        assert(card.querySelector('.patterns-list').textContent.includes(card.entityId), 'The card did not identify the missing entity');
+        card.hass = { ...card.hass, states: { [card.entityId]: { state: 'on', attributes: {} } } };
+        await settle();
+        assert(state.calls.length === 1, 'The card did not recover when the entity became available');
+      });
+
+      await test('The visual editor changes the entity and title while preserving the card configuration', async () => {
+        const { card, state } = await makeCard(1);
+        const editor = card.constructor.getConfigElement();
+        assert(typeof editor.setConfig === 'function', 'The card returns an editor element that is never defined');
+        editor.setConfig({ type: 'custom:oelo-patterns-card', entity: card.entityId, title: 'Before' });
+        const editorHass = { ...card.hass, states: { ...card.hass.states, 'light.front_porch': { attributes: { friendly_name: 'Front porch' } } } };
+        editor.hass = editorHass;
+        document.getElementById('cards').appendChild(editor);
+        let edited;
+        editor.addEventListener('config-changed', event => { edited = event.detail.config; });
+        const entity = editor.shadowRoot.querySelector('#entity');
+        entity.value = 'light.front_porch';
+        entity.dispatchEvent(new Event('change', { bubbles: true }));
+        const title = editor.shadowRoot.querySelector('#title');
+        title.value = 'Porch patterns';
+        title.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(edited.entity === 'light.front_porch', 'The editor lost the selected entity');
+        assert(edited.type === 'custom:oelo-patterns-card', 'The editor lost the card type');
+        card.hass = editorHass;
+        card.setConfig(edited);
+        await settle();
+        assert(card.querySelector('h2').textContent === 'Porch patterns', 'Editing the card did not update its title');
+        assert(state.calls.at(-1).data.entity_id === 'light.front_porch', 'Editing the entity did not reload patterns for that entity');
       });
 
       await test('Unrelated Home Assistant updates do not reload or replace the card contents', async () => {

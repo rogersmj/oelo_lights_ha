@@ -38,18 +38,32 @@ cp -r oelo_lights_ha/custom_components/oelo_lights /config/custom_components/
 
 ### Initial Setup
 
-Settings → Devices & Services → Add Integration → Search "oelo_lights_ha" → Enter controller IP address → Submit.
+Settings → Devices & Services → Add Integration → Search "oelo_lights_ha" → Enter controller IP address → Choose the zones to enable → Confirm spotlight settings.
 
 **Required:**
 - **Controller IP Address** - IPv4 address of Oelo controller on local network
 
-Integration validates IP and creates entities for all zones (1-6) with default settings. Pattern management card is automatically added to Overview dashboard during setup.
+Setup validates the IP address, then asks which zones to enable before creating
+their entities. The spotlight step configures the built-in spotlight effect;
+captured Oelo app patterns can be used without changing those settings. Other
+controller settings are available through Configure after setup.
+
+The integration attempts to add a pattern management card to Overview using the
+actual zone entity ID. Cards on other dashboards can be added manually.
 
 ### Configure Options (After Setup)
 
 Settings → Devices & Services → oelo_lights_ha → Configure (or click integration → Configure button).
 
-**Note:** Changing zones requires restart. Other options take effect immediately.
+Finish all four Configure steps to save. The integration reloads automatically
+and applies the new settings. Unselected zone entities are disabled, preserving
+their IDs for later use. Entities disabled manually stay disabled.
+
+After updating the integration and restarting Home Assistant, reload the
+dashboard page to load the current card. The integration replaces older local
+card files and updates stored resources with a content version in the URL.
+In the card's visual editor, choose the zone's actual light entity and a title.
+Loading errors appear inside the card with a Retry button.
 
 **Optional Settings:**
 
